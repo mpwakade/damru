@@ -25,44 +25,21 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 fun DamruScreen(
-    isShaking: State<Boolean>,
-    onTogglePlay: () -> Unit
+    rotation: State<Float>,
+    beatTrigger: State<Long>,
+    onTap: () -> Unit
 ) {
-    val isPlaying = isShaking.value
-
-    // Animation for rotation (shake effect)
-    val infiniteTransition = rememberInfiniteTransition(label = "damruShake")
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = -25f,
-        targetValue = 25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(100, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "rotation"
-    )
-
-    // Smoothly transition rotation to 0 when not playing
-    val currentRotation by animateFloatAsState(
-        targetValue = if (isPlaying) rotation else 0f,
-        label = "smoothRotation"
-    )
-
-    // Pulse effect for scale
-    val scale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(300, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "scale"
-    )
+    // Pulse animation state
+    val scale = remember { Animatable(1f) }
     
-    val currentScale by animateFloatAsState(
-        targetValue = if (isPlaying) scale else 1f,
-        label = "smoothScale"
-    )
+    // Trigger pulse when beat timestamp changes
+    LaunchedEffect(beatTrigger.value) {
+        if (beatTrigger.value > 0) {
+            scale.snapTo(1f)
+            scale.animateTo(1.15f, animationSpec = tween(50, easing = FastOutSlowInEasing))
+            scale.animateTo(1f, animationSpec = tween(150, easing = LinearEasing))
+        }
+    }
 
     // Background Gradient
     val backgroundBrush = Brush.radialGradient(
@@ -80,16 +57,20 @@ fun DamruScreen(
             .background(brush = backgroundBrush),
         contentAlignment = Alignment.Center
     ) {
-        // Glow effect
-        if (isPlaying) {
-            Box(
-                modifier = Modifier
-                    .size(250.dp)
-                    .scale(currentScale * 1.2f)
-                    .background(Color.Yellow.copy(alpha = 0.3f), CircleShape)
-                    .blur(30.dp)
-            )
-        }
+        // Glow effect (only visible during beat)
+        val glowAlpha by animateFloatAsState(
+            targetValue = if (scale.value > 1.0f) 0.6f else 0f,
+            animationSpec = tween(100),
+            label = "glow"
+        )
+        
+        Box(
+            modifier = Modifier
+                .size(250.dp)
+                .scale(scale.value * 1.2f)
+                .background(Color.Yellow.copy(alpha = glowAlpha), CircleShape)
+                .blur(30.dp)
+        )
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -111,20 +92,20 @@ fun DamruScreen(
                 modifier = Modifier
                     .size(220.dp)
                     .graphicsLayer {
-                        rotationZ = currentRotation
-                        scaleX = currentScale
-                        scaleY = currentScale
+                        rotationZ = rotation.value
+                        scaleX = scale.value
+                        scaleY = scale.value
                     }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = null // Remove ripple for cleaner look
-                    ) { onTogglePlay() }
+                        indication = null
+                    ) { onTap() }
             )
             
             Spacer(modifier = Modifier.height(64.dp))
 
             Text(
-                text = if (isPlaying) "Playing..." else "Shake or Tap to Play",
+                text = "Tilt Left/Right to Play",
                 style = MaterialTheme.typography.headlineSmall.copy(
                     color = Color.White.copy(alpha = 0.8f)
                 ),

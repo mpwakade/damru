@@ -22,28 +22,54 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private lateinit var sensorManager: SensorManager
     private lateinit var vibrator: Vibrator
-    private var mediaPlayer: MediaPlayer? = null
-    private var lastShakeTime = 0L
-    private var isPlaying = false
+    private lateinit var soundPool: android.media.SoundPool
+    private var soundId: Int = 0
+    private var isLoaded = false
 
-    private val _isShaking = mutableStateOf(false)
-    val isShakingState: State<Boolean> = _isShaking
+    // Sensor logic variables
+    private var lastX = 0f
+    private var lastUpdate = 0L
+    private val SHAKE_THRESHOLD = 5.0f // Sensitivity for the "beat"
+    private var canPlaySound = true
+
+    // UI State
+    private val _rotation = mutableFloatStateOf(0f)
+    val rotationState: State<Float> = _rotation
+    
+    // Trigger for visual pulse
+    private val _beatTrigger = mutableStateOf(0L)
+    val beatTriggerState: State<Long> = _beatTrigger
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-        mediaPlayer = MediaPlayer.create(this, R.raw.damaru).apply {
-            isLooping = true // keep looping while shaking
+        
+        // Initialize SoundPool
+        val audioAttributes = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_GAME)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+            
+        soundPool = android.media.SoundPool.Builder()
+            .setMaxStreams(5) // Allow overlapping beats
+            .setAudioAttributes(audioAttributes)
+            .build()
+
+        soundPool.setOnLoadCompleteListener { _, _, status ->
+            if (status == 0) isLoaded = true
         }
+        
+        soundId = soundPool.load(this, R.raw.damaru_beat, 1)
 
         setContent {
             DAMRUTheme {
                 Surface(modifier = Modifier) {
                     DamruScreen(
-                        isShaking = isShakingState,
-                        onTogglePlay = { toggleDamruSound() }
+                        rotation = rotationState,
+                        beatTrigger = beatTriggerState,
+                        onTap = { playBeat() }
                     )
                 }
             }
@@ -55,98 +81,85 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         sensorManager.registerListener(
             this,
             sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER),
-            SensorManager.SENSOR_DELAY_UI
+            SensorManager.SENSOR_DELAY_GAME // Lower latency for gaming feel
         )
     }
 
     override fun onPause() {
         super.onPause()
         sensorManager.unregisterListener(this)
-        stopDamruSound()
+        soundPool.autoPause()
+    }
+    
+    override fun onDestroy() {
+        super.onDestroy()
+        soundPool.release()
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        val x = event.values[0]
-        val y = event.values[1]
-        val z = event.values[2]
+        if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+            val x = event.values[0]
+            val y = event.values[1]
+            val z = event.values[2]
 
-        val acceleration = sqrt((x * x + y * y + z * z).toDouble()) - SensorManager.GRAVITY_EARTH
-        val currentTime = System.currentTimeMillis()
+            // Map X axis (-10 to 10) to Rotation (-45 to 45 degrees) for visual feedback
+            // Inverted sign to match natural tilt feel
+            _rotation.floatValue = -(x * 5).coerceIn(-45f, 45f)
 
-        if (acceleration > 12) { // detect shaking
-            lastShakeTime = currentTime
-            if (!isPlaying) {
-                playDamruSound()
-                _isShaking.value = true
-            }
-        } else {
-            // stop sound and animation if no movement for 1.2 seconds
-            // Only stop if it was started by shaking (we might want to differentiate manual vs shake, but for now let's keep it simple: shake overrides)
-            if (isPlaying && (currentTime - lastShakeTime) > 1200) {
-                // If we want manual toggle to persist, we need a flag.
-                // For now, let's assume shake is the primary driver. 
-                // If user tapped to play, isPlaying is true. If they don't shake, this logic will stop it after 1.2s of no shake?
-                // That might be annoying if they want to just listen.
-                // Let's add a 'manualMode' flag.
-                if (!manualMode) {
-                    stopDamruSound()
-                    _isShaking.value = false
+            val currentTime = System.currentTimeMillis()
+            
+            // Detect "Twist" or "Hit"
+            // Logic: If we cross a threshold rapidly or reach a peak
+            // Simple approach: Trigger when crossing a threshold from neutral
+            
+            // Debounce slightly to prevent double hits on one swing
+            if (currentTime - lastUpdate > 100) {
+                
+                // Check for Left Hit (Tilt Right -> X becomes negative)
+                // Actually:
+                // Phone Upright: X ~ 0
+                // Tilt Left (Left side down): X > 0 (up to 9.8)
+                // Tilt Right (Right side down): X < 0 (down to -9.8)
+                
+                // We want to trigger when the user "throws" the damru to one side.
+                // So if X exceeds threshold AND we haven't triggered for this side yet.
+                
+                if (x > SHAKE_THRESHOLD && canPlaySound) {
+                    playBeat()
+                    canPlaySound = false // Wait for return to neutral
+                    lastUpdate = currentTime
+                } else if (x < -SHAKE_THRESHOLD && canPlaySound) {
+                    playBeat()
+                    canPlaySound = false
+                    lastUpdate = currentTime
+                } else if (Math.abs(x) < SHAKE_THRESHOLD - 2) {
+                    // Reset when close to neutral (hysteresis)
+                    canPlaySound = true
                 }
             }
         }
     }
 
-    private var manualMode = false
-
-    private fun toggleDamruSound() {
-        if (isPlaying) {
-            manualMode = false
-            stopDamruSound()
-            _isShaking.value = false
-        } else {
-            manualMode = true
-            playDamruSound()
-            _isShaking.value = true
-        }
-    }
-
-    private fun playDamruSound() {
-        mediaPlayer?.let {
-            if (!it.isPlaying) {
-                it.seekTo(0)
-                it.start()
-                isPlaying = true
-                startVibration()
-            }
-        }
-    }
-
-    private fun stopDamruSound() {
-        mediaPlayer?.let {
-            if (it.isPlaying) it.pause()
-            isPlaying = false
-            stopVibration()
+    private fun playBeat() {
+        if (isLoaded) {
+            // Play sound with slight pitch variation for realism
+            val pitch = (0.9f + Math.random() * 0.2f).toFloat() 
+            soundPool.play(soundId, 1f, 1f, 1, 0, pitch)
+            
+            // Trigger haptic
+            startVibration()
+            
+            // Trigger visual pulse
+            _beatTrigger.value = System.currentTimeMillis()
         }
     }
 
     private fun startVibration() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // Create a rhythmic vibration pattern
-            val timings = longArrayOf(0, 100, 100) // vibrate 100ms, pause 100ms
-            val amplitudes = intArrayOf(0, 255, 0)
-            try {
-                 vibrator.vibrate(VibrationEffect.createWaveform(timings, 0))
-            } catch (e: Exception) {
-                 // Fallback if waveform creation fails
-                 vibrator.vibrate(longArrayOf(0, 100, 100), 0)
-            }
+            vibrator.vibrate(VibrationEffect.createOneShot(50, VibrationEffect.DEFAULT_AMPLITUDE))
         } else {
-            vibrator.vibrate(longArrayOf(0, 100, 100), 0)
+            vibrator.vibrate(50)
         }
-    }
-
-    private fun stopVibration() {
-        vibrator.cancel()
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
